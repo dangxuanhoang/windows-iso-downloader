@@ -55,3 +55,5 @@ tmp/
 # ── Claude Code internal ───────────────────────────────
 .claude/
 /_gsdata_
+Webapps/msdl-php/_gsdata_/_file_state_v4._gs
+Webapps/msdl-php/_gsdata_/_insync_v4.gsl
