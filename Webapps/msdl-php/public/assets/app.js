@@ -9,7 +9,7 @@
       tagline: 'Tải ISO Windows trực tiếp từ Microsoft',
       heroTitle: 'Tải ISO Windows chính thức, trực tiếp từ Microsoft',
       heroText: 'Chọn phiên bản và ngôn ngữ — ứng dụng lấy link tải ký sẵn từ máy chủ Microsoft. File được tải thẳng từ CDN của Microsoft, không đi qua máy chủ này.',
-      tabWin: 'Windows 11 / 10 / 8.1', tabEval: 'Server & Enterprise (dùng thử)', logout: 'Đăng xuất', oldChip: 'Phiên bản cũ', searchPh: 'Tìm (vd: 1607, Education, XP…)', oldCount: 'mục',
+      tabWin: 'Windows 11 / 10 / 8.1', tabEval: 'Server & Enterprise (dùng thử)', logout: 'Đăng xuất', reused: 'Đang dùng lại link đã lấy trước đó (chưa hết hạn) — không cần gọi lại Microsoft.', oldChip: 'Phiên bản cũ', searchPh: 'Tìm (vd: 1607, Education, XP…)', oldCount: 'mục',
       oldNote: 'Các bản Windows cũ (8.1, 10 từ 1507, 11 từ 21H2) vẫn lấy link trực tiếp từ Microsoft nếu Microsoft còn lưu. Windows 7 / Vista / XP không còn trên máy chủ Microsoft — chỉ có liên kết sang kho lưu trữ bên thứ ba.',
       extTitle: 'Bản lưu trữ — không phải của Microsoft', openExternal: 'Mở kho lưu trữ (os.click) ↗',
       extText: 'Microsoft đã gỡ bản này khỏi máy chủ tải xuống. Liên kết bên dưới dẫn tới trang của bên thứ ba (os.click), MSDL không kiểm soát và không xác minh nội dung. Hãy đối chiếu mã SHA-1/SHA-256 của file với hash gốc của Microsoft trước khi dùng; các hệ điều hành này đã hết hỗ trợ và không còn được vá lỗi bảo mật.',
@@ -30,7 +30,7 @@
       tagline: 'Download Windows ISOs straight from Microsoft',
       heroTitle: 'Official Windows ISOs, straight from Microsoft',
       heroText: 'Pick a version and language — the app fetches the signed download link from Microsoft. The file is downloaded directly from Microsoft’s CDN, never through this server.',
-      tabWin: 'Windows 11 / 10 / 8.1', tabEval: 'Server & Enterprise (evaluation)', logout: 'Sign out', oldChip: 'Older versions', searchPh: 'Search (e.g. 1607, Education, XP…)', oldCount: 'items',
+      tabWin: 'Windows 11 / 10 / 8.1', tabEval: 'Server & Enterprise (evaluation)', logout: 'Sign out', reused: 'Reusing the link you already fetched (not expired yet) — no new request to Microsoft.', oldChip: 'Older versions', searchPh: 'Search (e.g. 1607, Education, XP…)', oldCount: 'items',
       oldNote: 'Older Windows builds (8.1, 10 from 1507, 11 from 21H2) still fetch direct links from Microsoft while Microsoft hosts them. Windows 7 / Vista / XP are no longer on Microsoft’s servers — only links to a third-party archive are offered.',
       extTitle: 'Archived — not from Microsoft', openExternal: 'Open archive (os.click) ↗',
       extText: 'Microsoft removed this release from its download servers. The link below goes to a third-party site (os.click) that MSDL does not control or verify. Compare the file’s SHA-1/SHA-256 with Microsoft’s original hash before using it; these operating systems are out of support and receive no security fixes.',
@@ -164,6 +164,29 @@
     paint();
   }
 
+  // ---------- cache link phía trình duyệt (localStorage) ----------
+  // Link Microsoft ký sẵn có hạn ~24h: còn hạn thì dùng lại, đổi phiên bản rồi quay lại không phải gọi lại.
+  const LC_KEY = 'msdl.linkcache', SKU_KEY = 'msdl.lastsku';
+  const jget = (k) => { try { return JSON.parse(localStorage.getItem(k)) || {}; } catch { return {}; } };
+  const jset = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* đầy bộ nhớ / chế độ riêng tư */ } };
+  const lcExpiry = (e) => (e.res.expires ? Date.parse(e.res.expires) : e.at + 20 * 3600e3);
+  const lcAlive = (e) => e && e.res && Array.isArray(e.res.links) && lcExpiry(e) > Date.now() + 60e3; // chừa 1 phút
+  function lcGet(pid, sku) {
+    const all = jget(LC_KEY), e = all[`${pid}:${sku}`];
+    if (lcAlive(e)) return e.res;
+    if (e) { delete all[`${pid}:${sku}`]; jset(LC_KEY, all); }
+    return null;
+  }
+  function lcSet(pid, sku, res) {
+    const all = jget(LC_KEY);
+    for (const k of Object.keys(all)) if (!lcAlive(all[k])) delete all[k]; // dọn link hết hạn
+    all[`${pid}:${sku}`] = { res, at: Date.now() };
+    jset(LC_KEY, all);
+  }
+  const rememberSku = (pid, sku) => { const m = jget(SKU_KEY); m[pid] = sku; jset(SKU_KEY, m); };
+  const skuMemo = new Map(); // product_id -> danh sách ngôn ngữ (trong phiên trang)
+  const evalMemo = new Map(); // slug -> kết quả evallinks
+
   // ---------- state ----------
   let catalog = { consumer: [], archived: [], eval: [] };
   let query = '';
@@ -224,21 +247,39 @@
     const sel = $('langSel'), btn = $('getBtn'), msg = $('pickerMsg');
     sel.disabled = true; btn.disabled = true; clear($('result')); clearInterval(timer);
     clear(sel); sel.append(el('option', { value: '', text: t('pickLang') }));
-    setMsg(msg, t('loadingLang'));
     picker.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     try {
-      const r = await api({ action: 'skuinfo', product_id: p.id });
+      let langs = skuMemo.get(p.id);
+      if (!langs) {
+        setMsg(msg, t('loadingLang'));
+        langs = (await api({ action: 'skuinfo', product_id: p.id })).languages;
+        skuMemo.set(p.id, langs);
+      }
       if (selected !== p.id) return;
-      r.languages.forEach((l) => sel.append(el('option', { value: l.id, text: l.name })));
-      const en = r.languages.find((l) => /English \(United States\)|^English$/.test(l.name));
-      if (en) sel.value = en.id;
+      langs.forEach((l) => sel.append(el('option', { value: l.id, text: l.name })));
+      const last = jget(SKU_KEY)[p.id];
+      const pick = langs.find((l) => l.id === last) || langs.find((l) => /English \(United States\)|^English$/.test(l.name));
+      if (pick) sel.value = pick.id;
       sel.disabled = false; btn.disabled = !sel.value; setMsg(msg, '');
+      showCached(); // đã có link còn hạn cho (bản, ngôn ngữ) này → hiện ngay, không gọi Microsoft
     } catch (e) { setMsg(msg, `${t('err')}: ${e.message}`, 'err'); }
+  }
+
+  /** Hiện link đã lưu (nếu còn hạn) cho lựa chọn hiện tại; trả về true nếu có. */
+  function showCached() {
+    const sku = $('langSel').value, res = selected && sku ? lcGet(selected, sku) : null;
+    clearInterval(timer); clear($('result'));
+    if (!res) { setMsg($('pickerMsg'), ''); return false; }
+    setMsg($('pickerMsg'), t('reused'), 'ok');
+    renderLinks($('result'), res, { expiry: true, onRefresh: () => fetchLinks(true) });
+    return true;
   }
 
   async function fetchLinks(force = false) {
     const p = catalog.consumer.find((x) => x.id === selected), sku = $('langSel').value;
     if (!p || !sku) return;
+    rememberSku(p.id, sku);
+    if (!force && showCached()) return; // còn hạn → dùng lại, không gọi lại Microsoft
     const msg = $('pickerMsg'), btn = $('getBtn');
     btn.disabled = true; clear($('result'));
     msg.className = 'msg'; msg.textContent = ''; msg.append(el('span', { class: 'spin' }), t('loadingLinks'));
@@ -248,8 +289,9 @@
       if (r.lockdown) { note = t('lockdown'); cls = 'warn'; }
       else if (r.cache === 'stale') { note = t('stale'); cls = 'warn'; }
       else if (r.cache === 'cached') { note = t('cached'); cls = ''; }
+      if (!r.lockdown && r.cache !== 'stale') lcSet(p.id, sku, r); // chỉ lưu link còn hạn thật (không lưu bản stale)
       setMsg(msg, note, cls);
-      renderLinks($('result'), r, { expiry: true, onRefresh: () => fetchLinks(true) });
+      if (selected === p.id && $('langSel').value === sku) renderLinks($('result'), r, { expiry: true, onRefresh: () => fetchLinks(true) });
     } catch (e) { setMsg(msg, `${t('err')}: ${e.message}`, 'err'); }
     finally { btn.disabled = !$('langSel').value; }
   }
@@ -264,7 +306,8 @@
     clear($('evalResult')); setMsg($('evalMsg'), t('loading'));
     box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     try {
-      const r = await api({ action: 'evallinks', product: p.slug });
+      let r = evalMemo.get(p.slug);
+      if (!r) { r = await api({ action: 'evallinks', product: p.slug }); if (r.cache !== 'stale') evalMemo.set(p.slug, r); }
       evalLinksAll = r.links;
       const sel = $('evalLang'); clear(sel);
       [...new Set(r.links.map((l) => l.lang || '—'))].forEach((c) => sel.append(el('option', { value: c, text: c })));
@@ -289,11 +332,12 @@
     document.querySelectorAll('.seg button').forEach((btn) => {
       btn.onclick = () => { lang = btn.dataset.lang; localStorage.setItem('msdl.lang', lang); applyI18n(); renderFamilyChips(); renderProducts(); };
     });
+    $('logoutForm').addEventListener('submit', () => { localStorage.removeItem(LC_KEY); localStorage.removeItem(SKU_KEY); }); // link ký sẵn không để lại sau khi đăng xuất
     $('tab-win').onclick = () => showTab(true);
     $('tab-eval').onclick = () => showTab(false);
     $('oldSearch').oninput = (e) => { query = e.target.value; renderProducts(); };
     $('showChina').onchange = (e) => { showChina = e.target.checked; renderProducts(); };
-    $('langSel').onchange = () => { $('getBtn').disabled = !$('langSel').value; };
+    $('langSel').onchange = () => { $('getBtn').disabled = !$('langSel').value; if (selected) rememberSku(selected, $('langSel').value); showCached(); };
     $('getBtn').onclick = () => fetchLinks(false);
     $('evalLang').onchange = paintEval;
     try {
