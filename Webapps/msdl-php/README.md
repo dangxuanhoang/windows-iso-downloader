@@ -108,6 +108,10 @@ Lưu ý trung thực:
 - Frontend dựng DOM bằng `textContent` (không `innerHTML`) và có CSP chặt trong `index.html`.
 - Giới hạn tần suất theo IP chỉ tính cho request thật sự phải gọi Microsoft.
 
+## Dùng lại link còn hạn (phía trình duyệt)
+
+Link đã lấy được lưu trong `localStorage` (`msdl.linkcache`) theo cặp *(phiên bản, ngôn ngữ)*. Đổi sang phiên bản/ngôn ngữ khác rồi quay lại — hoặc tải lại trang — thì link cũ hiện ngay nếu còn hạn (chừa 1 phút an toàn), không gọi lại Microsoft. Nút **Làm mới link** vẫn ép lấy link mới. Link stale/lockdown không được lưu. Khi **Đăng xuất**, cache này bị xóa. Ngôn ngữ đã chọn cho từng phiên bản cũng được nhớ.
+
 ## Chống cache file CSS/JS cũ
 
 `index.php` và `login.php` gắn `?v=<thời điểm sửa file>` vào URL của CSS/JS (hàm `msdl_asset()`), nên mỗi lần bạn cập nhật file, trình duyệt tự tải bản mới. Nhờ vậy nginx có thể cache `/assets/` 30 ngày. Trang HTML luôn gửi `Cache-Control: no-store`.
